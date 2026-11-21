@@ -171,9 +171,12 @@ impl eframe::App for LauncherApp{
             }
         }
         self.process_events();
-        let overall = status_icon::overall_status(self.config.items.iter().zip(&self.confirmed_status).enumerate().map(|(index,(item,state))| {
-            (item.targets.len(), matches!(state, State::Running | State::Partial),
-                *state == State::Running, self.status[index] == State::Error)
+        let overall = status_icon::overall_status(self.confirmed_status.iter().map(|state| {
+            match state {
+                State::Running => status_icon::OverallStatus::Running,
+                State::Partial => status_icon::OverallStatus::Partial,
+                State::Off | State::Error => status_icon::OverallStatus::Off,
+            }
         }));
         if let Some(icon) = &mut self.status_icon { icon.update(overall); }
         if self.hidden {

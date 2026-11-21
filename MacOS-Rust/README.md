@@ -39,11 +39,10 @@ Click the hamburger to hide the full bar, without switching to compact mode.
 Dragging the hamburger still moves the launcher. Click the menu bar icon to
 restore the full bar at its saved position.
 
-- Green: every configured target in enabled sections is running.
-- Orange: at least one target runs, but the set is incomplete.
-- Gray: none are running, or the first status check has not finished.
-- Red: an application action failed.
-- Empty/disabled sections do not affect the aggregate status.
+- Green: at least one button is running and all active buttons are fully running.
+- Orange: at least one button is partially running.
+- No badge: no configured app is running, or the first check has not finished.
+- Inactive buttons do not affect the badge.
 
 Status collection continues in one non-overlapping background worker while
 hidden, at the existing five-second minimum interval. Starting applications

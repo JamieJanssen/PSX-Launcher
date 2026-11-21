@@ -2,28 +2,23 @@ use image::imageops::FilterType;
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OverallStatus { Off, Partial, Running, Error }
+pub enum OverallStatus { Off, Partial, Running }
 
-// Empty/disabled sections do not count towards the total.
-pub fn overall_status(states: impl IntoIterator<Item = (usize, bool, bool, bool)>) -> OverallStatus {
-    let mut any = false;
-    let mut all = true;
-    let mut configured = false;
-    for (targets, running, complete, error) in states {
-        if targets == 0 { continue; }
-        configured = true;
-        if error { return OverallStatus::Error; }
-        any |= running;
-        all &= complete;
+pub fn overall_status(states: impl IntoIterator<Item = OverallStatus>) -> OverallStatus {
+    let mut overall = OverallStatus::Off;
+    for state in states {
+        match state {
+            OverallStatus::Partial => return OverallStatus::Partial,
+            OverallStatus::Running => overall = OverallStatus::Running,
+            OverallStatus::Off => {}
+        }
     }
-    if !configured || !any { OverallStatus::Off }
-    else if all { OverallStatus::Running }
-    else { OverallStatus::Partial }
+    overall
 }
 
 pub struct StatusIcon {
     tray: TrayIcon,
-    icons: [Icon; 4],
+    icons: [Icon; 3],
     status: OverallStatus,
 }
 
@@ -55,8 +50,11 @@ impl StatusIcon {
             }
             Icon::from_rgba(pixels.into_raw(), 64, 64).map_err(|e| e.to_string())
         };
-        let icons = [make_icon([98,104,112])?, make_icon([231,168,75])?,
-            make_icon([84,200,120])?, make_icon([223,100,100])?];
+        let icons = [
+            Icon::from_rgba(base.clone().into_raw(), 64, 64).map_err(|e| e.to_string())?,
+            make_icon([231,168,75])?,
+            make_icon([84,200,120])?,
+        ];
         let tray = TrayIconBuilder::new()
             .with_tooltip("PSX Launcher — no configured apps running; click to show")
             .with_icon(icons[0].clone())
@@ -75,9 +73,8 @@ impl StatusIcon {
         if self.status == status { return; }
         let (index, label) = match status {
             OverallStatus::Off => (0, "no configured apps running"),
-            OverallStatus::Partial => (1, "some configured apps are not running"),
-            OverallStatus::Running => (2, "all configured apps running"),
-            OverallStatus::Error => (3, "an app action failed"),
+            OverallStatus::Partial => (1, "an active button is partially running"),
+            OverallStatus::Running => (2, "all active buttons are fully running"),
         };
         if self.tray.set_icon(Some(self.icons[index].clone())).is_ok() {
             self.status = status;
@@ -88,23 +85,22 @@ impl StatusIcon {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    #[test] fn all_running_is_green() {
-        assert_eq!(overall_status([(2,true,true,false),(1,true,true,false)]), OverallStatus::Running);
+    use super::{OverallStatus::*, overall_status};
+
+    #[test]
+    fn off_buttons_do_not_prevent_green() {
+        assert_eq!(overall_status([Running, Off]), Running);
     }
-    #[test] fn one_missing_is_orange() {
-        assert_eq!(overall_status([(1,true,true,false),(1,false,false,false)]), OverallStatus::Partial);
+
+    #[test]
+    fn any_partial_button_is_orange() {
+        assert_eq!(overall_status([Running, Partial, Off]), Partial);
+        assert_eq!(overall_status([Partial]), Partial);
     }
-    #[test] fn incomplete_pair_is_orange() {
-        assert_eq!(overall_status([(2,true,false,false)]), OverallStatus::Partial);
-    }
-    #[test] fn errors_are_red() {
-        assert_eq!(overall_status([(1,false,false,true)]), OverallStatus::Error);
-    }
-    #[test] fn none_running_is_gray() {
-        assert_eq!(overall_status([(2,false,false,false)]), OverallStatus::Off);
-    }
-    #[test] fn empty_sections_are_ignored() {
-        assert_eq!(overall_status([(0,false,false,false),(1,true,true,false)]), OverallStatus::Running);
+
+    #[test]
+    fn no_active_buttons_means_no_badge() {
+        assert_eq!(overall_status([Off, Off]), Off);
+        assert_eq!(overall_status([]), Off);
     }
 }

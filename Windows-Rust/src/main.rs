@@ -26,7 +26,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NOTIFYICONDATAW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+    Shell_NotifyIconW, NOTIFYICONDATAW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
 };
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_MENU, ODS_SELECTED};
 
@@ -114,6 +114,8 @@ struct AppState {
     item_widths: Vec<i32>,
     expanded_width: i32,
     in_tray: bool,
+    tray_registered: bool,
+    tray_badge: Option<u32>,
     taskbar_created: u32,
     hover: Region,
     menu_open: bool,
@@ -142,6 +144,8 @@ impl AppState {
             item_widths: vec![ITEM_MIN_WIDTH; item_count],
             expanded_width: HANDLE_WIDTH + SETTINGS_WIDTH + 2,
             in_tray: false,
+            tray_registered: false,
+            tray_badge: None,
             taskbar_created: unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) },
             hover: Region::None,
             menu_open: false,
@@ -344,7 +348,7 @@ impl AppState {
         }
         self.dragging = false;
         unsafe { ReleaseCapture() };
-        if !self.drag_moved && self.add_tray_icon() {
+        if !self.drag_moved && (self.tray_registered || self.add_tray_icon()) {
             self.in_tray = true;
             self.set_hover(Region::None);
             unsafe { ShowWindow(self.hwnd, SW_HIDE); }
@@ -359,22 +363,31 @@ impl AppState {
         data
     }
 
-    fn add_tray_icon(&self) -> bool {
+    fn add_tray_icon(&mut self) -> bool {
+        self.tray_registered = self.send_tray_icon(NIM_ADD);
+        self.tray_registered
+    }
+
+    fn send_tray_icon(&self, operation: u32) -> bool {
         let mut data = self.tray_data();
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         data.uCallbackMessage = WM_TRAY;
         data.hIcon = unsafe { LoadIconW(GetModuleHandleW(null()), 1 as *const u16) };
-        let tip = wide("PSX Launcher - click to restore");
+        let decorated = self.tray_badge.map_or(0, |colour| badge_icon(data.hIcon, colour));
+        if decorated != 0 { data.hIcon = decorated; }
+        let tip = wide("PSX Launcher - click to show");
         let mut buffer = [0u16; 128];
         buffer[..tip.len()].copy_from_slice(&tip);
         data.szTip = buffer;
-        data.hIcon != 0 && unsafe { Shell_NotifyIconW(NIM_ADD, &data) } != 0
+        let success = data.hIcon != 0 && unsafe { Shell_NotifyIconW(operation, &data) } != 0;
+        // The shell copies the icon. Only destroy the one we created ourselves.
+        if decorated != 0 { unsafe { DestroyIcon(decorated); } }
+        success
     }
 
     fn restore_from_tray(&mut self) {
         self.in_tray = false;
         unsafe {
-            Shell_NotifyIconW(NIM_DELETE, &self.tray_data());
             ShowWindow(self.hwnd, SW_SHOW);
             SetForegroundWindow(self.hwnd);
         }
@@ -584,6 +597,17 @@ impl AppState {
 
     fn apply_status(&mut self, payload: Box<StatusPayload>) {
         if payload.0.len() == self.statuses.len() {
+            let badge = if payload.0.contains(&ButtonState::Partial) {
+                Some(ORANGE)
+            } else if payload.0.contains(&ButtonState::Running) {
+                Some(GREEN)
+            } else {
+                None
+            };
+            if badge != self.tray_badge {
+                self.tray_badge = badge;
+                if self.tray_registered { self.send_tray_icon(NIM_MODIFY); }
+            }
             let now = Instant::now();
             self.statuses = payload
                 .0
@@ -680,7 +704,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message_id: u32, wparam: WPARA
     let state = &mut *pointer;
 
     if message_id == state.taskbar_created && state.taskbar_created != 0 {
-        if state.in_tray && !state.add_tray_icon() {
+        if !state.add_tray_icon() && state.in_tray {
             state.restore_from_tray();
         }
         return 0;
@@ -688,7 +712,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message_id: u32, wparam: WPARA
 
     match message_id {
         WM_TRAY => {
-            if state.in_tray && lparam as u32 == WM_LBUTTONUP {
+            if lparam as u32 == WM_LBUTTONUP {
                 state.restore_from_tray();
             }
             0
@@ -818,7 +842,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message_id: u32, wparam: WPARA
             0
         }
         WM_DESTROY => {
-            if state.in_tray { Shell_NotifyIconW(NIM_DELETE, &state.tray_data()); }
+            if state.tray_registered { Shell_NotifyIconW(NIM_DELETE, &state.tray_data()); }
             KillTimer(hwnd, TIMER_STATUS);
             KillTimer(hwnd, TIMER_TOPMOST);
             KillTimer(hwnd, TIMER_MENU);
@@ -910,6 +934,7 @@ fn main() {
         message(0, "Cannot create the launcher window.", MB_OK | MB_ICONERROR);
     } else {
         state.initialize_window();
+        state.add_tray_icon();
         let mut message_data: MSG = unsafe { zeroed() };
         while unsafe { GetMessageW(&mut message_data, 0, 0, 0) } > 0 {
             unsafe {
@@ -928,6 +953,59 @@ fn main() {
 fn contains_point(rect: &RECT, point: POINT) -> bool {
     point.x >= rect.left && point.x < rect.right
         && point.y >= rect.top && point.y < rect.bottom
+}
+
+// Render the existing resource into a 32-bit icon, then paint an opaque badge.
+fn badge_icon(base: HICON, colour: u32) -> HICON {
+    const SIDE: i32 = 32;
+    if base == 0 { return 0; }
+    unsafe {
+        let dc = CreateCompatibleDC(0);
+        if dc == 0 { return 0; }
+        let mut info: BITMAPINFO = zeroed();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = SIDE;
+        info.bmiHeader.biHeight = -SIDE;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        let mut pixels = null_mut();
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, 0, 0);
+        let mut icon = 0;
+        if bitmap != 0 && !pixels.is_null() {
+            let words = pixels.cast::<u32>();
+            words.write_bytes(0, (SIDE * SIDE) as usize);
+            let previous = SelectObject(dc, bitmap);
+            if previous != 0 && previous != -1 {
+                let drawn = DrawIconEx(dc, 0, 0, base, SIDE, SIDE, 0, 0, DI_NORMAL);
+                GdiFlush();
+                SelectObject(dc, previous);
+                let pixels = std::slice::from_raw_parts_mut(words, (SIDE * SIDE) as usize);
+                if drawn != 0 && pixels.iter().any(|pixel| pixel >> 24 != 0) {
+                    let bgra = 0xff000000 | ((colour & 0xff) << 16)
+                        | (colour & 0xff00) | ((colour >> 16) & 0xff);
+                    for y in 19..32 {
+                        for x in 19..32 {
+                            let distance = (x - 25) * (x - 25) + (y - 25) * (y - 25);
+                            if distance <= 36 {
+                                pixels[y * 32 + x] = if distance <= 20 { bgra } else { 0xff17191c };
+                            }
+                        }
+                    }
+                    let mask_bits = [0u8; 128];
+                    let mask = CreateBitmap(SIDE, SIDE, 1, 1, mask_bits.as_ptr().cast());
+                    if mask != 0 {
+                        icon = CreateIconIndirect(&ICONINFO {
+                            fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: bitmap,
+                        });
+                        DeleteObject(mask);
+                    }
+                }
+            }
+        }
+        if bitmap != 0 { DeleteObject(bitmap); }
+        DeleteDC(dc);
+        icon
+    }
 }
 
 fn fill(hdc: HDC, rect: &RECT, colour: u32) {

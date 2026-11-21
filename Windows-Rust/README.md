@@ -35,7 +35,9 @@ existing Python version in `../Windows/` remains the stable release.
 Click the hamburger to hide the launcher. Left-click the PSX icon near the
 clock to restore it at the same position. If Windows puts it in the overflow
 area, look under the up arrow. The launcher keeps checking app status while
-hidden; the tray icon itself does not display a status badge.
+hidden. The PSX icon also stays visible while the launcher is open. Its badge
+is green when all active buttons are fully running, orange when any button is
+partially running, and absent when no configured app is running.
 
 ## Build
 

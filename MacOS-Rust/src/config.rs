@@ -9,6 +9,7 @@ pub const DEFAULT_CONFIG: &str = "[Launcher]\nalways_on_top = true\nx = 80\ny = 
 #[derive(Clone, Debug)]
 pub struct LaunchTarget {
     pub path: PathBuf,
+    pub args: Vec<String>,
     pub hidden: bool,
     pub detection: String,
 }
@@ -63,10 +64,15 @@ pub fn load() -> Result<AppConfig, String> {
         if !parse_bool(section.get("enabled").map(String::as_str).unwrap_or("true"), true) { continue; }
         let mut targets = Vec::new();
         for index in 1..=2 {
-            let raw = section.get(&format!("path{index}")).map(String::as_str).unwrap_or("").trim().trim_matches('"');
+            let raw = section.get(&format!("path{index}")).map(String::as_str).unwrap_or("").trim();
             if raw.is_empty() { continue; }
+            let (app_path, inline_args) = split_app_path(raw);
+            let explicit_args = section.get(&format!("args{index}")).map(String::as_str);
+            let args = shlex::split(explicit_args.unwrap_or(inline_args))
+                .ok_or_else(|| format!("Invalid arguments in [{original}] args{index}: check quotes and escapes"))?;
             targets.push(LaunchTarget {
-                path: PathBuf::from(expand_path(raw)),
+                path: PathBuf::from(expand_path(app_path.trim_matches('"'))),
+                args,
                 hidden: parse_bool(section.get(&format!("hidden{index}")).map(String::as_str).unwrap_or("false"), false),
                 detection: section.get(&format!("detect{index}")).cloned().unwrap_or_default().trim().to_string(),
             });
@@ -75,6 +81,22 @@ pub fn load() -> Result<AppConfig, String> {
         items.push(LauncherItem { label, targets });
     }
     Ok(AppConfig { path, always_on_top, x, y, items })
+}
+
+// Keep paths with spaces intact. Legacy inline arguments are recognized only
+// after a .app suffix and never override a path that actually exists.
+fn split_app_path(raw: &str) -> (&str, &str) {
+    if Path::new(&expand_path(raw.trim_matches('"'))).exists() {
+        return (raw, "");
+    }
+    for (index, ch) in raw.char_indices() {
+        if !ch.is_whitespace() { continue; }
+        let path = raw[..index].trim_end_matches('"');
+        if path.to_ascii_lowercase().ends_with(".app") {
+            return (&raw[..index], raw[index..].trim_start());
+        }
+    }
+    (raw, "")
 }
 
 fn parse_ini(text: &str) -> (Sections, Vec<(String, String)>) {
@@ -149,4 +171,15 @@ pub fn save_position(path: &Path, x: i32, y: i32) -> io::Result<()> {
         lines.extend([format!("[Launcher]{newline}"),format!("x = {x}{newline}"),format!("y = {y}{newline}")]);
     }
     fs::write(path, lines.concat())
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::split_app_path;
+
+    #[test]
+    fn inline_bundle_arguments_preserve_spaces() {
+        assert_eq!(split_app_path("/nonexistent/PSX SimLink Bridge.app --headless"),
+            ("/nonexistent/PSX SimLink Bridge.app", "--headless"));
+    }
 }

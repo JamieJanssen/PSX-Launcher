@@ -99,10 +99,20 @@ pub fn launch_item(item:&LauncherItem)->Result<(),String> {
             if pending.contains_key(&path_key) { continue; }
             pending.insert(path_key.clone(), now + Duration::from_secs(12));
         }
-        let result=if target.path.extension().and_then(|v|v.to_str()).map(|v|v.eq_ignore_ascii_case("app")).unwrap_or(false)||!target.hidden {
-            spawn_reaped(Command::new("/usr/bin/open").arg(&target.path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()))
+        let is_bundle = target.path.extension().and_then(|v| v.to_str())
+            .is_some_and(|v| v.eq_ignore_ascii_case("app"));
+        let result = if is_bundle || (!target.hidden && target.args.is_empty()) {
+            let mut command = Command::new("/usr/bin/open");
+            command.arg(&target.path);
+            if !target.args.is_empty() {
+                command.arg("--args").args(&target.args);
+            }
+            spawn_reaped(command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()))
         } else {
-            let mut command=Command::new(&target.path); spawn_reaped(command.current_dir(target.path.parent().unwrap_or(Path::new("/"))).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()))
+            let mut command = Command::new(&target.path);
+            spawn_reaped(command.args(&target.args)
+                .current_dir(target.path.parent().unwrap_or(Path::new("/")))
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()))
         };
         if let Err(error)=result {
             pending_launches().lock().unwrap_or_else(|e| e.into_inner()).remove(&path_key);

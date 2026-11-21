@@ -53,3 +53,12 @@ The build converts `psx.icns` to an embedded PNG using macOS's built-in
 needed. Windows and the Python launchers are unchanged.
 
 Run `cargo test` on macOS to test the badge aggregation rules.
+
+## Launch arguments
+
+Keep the application path in `path1` or `path2` and put arguments in
+`args1` or `args2`, e.g. `args1 = --headless`. Quote individual arguments
+containing spaces. Arguments are passed without invoking a shell.
+Inline arguments after a `.app` path also work; an explicit `argsN` takes
+precedence. Arguments only apply when starting a new process. Non-bundle
+executables with arguments are launched directly rather than via Finder.

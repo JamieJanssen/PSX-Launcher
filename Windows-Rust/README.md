@@ -8,7 +8,7 @@ existing Python version in `../Windows/` remains the stable release.
 - one native Windows executable without Python, Tkinter or PyInstaller;
 - the same `psx_app_launcher.ini` format and location beside the executable;
 - compact borderless always-on-top interface;
-- hamburger click to collapse and hold/drag to move;
+- hamburger click to hide in the notification area and hold/drag to move;
 - window position persistence and monitor-boundary clamping;
 - one running launcher instance;
 - `.exe`, `.lnk`, `.jar`, `.bat`, `.cmd` and PSX-directory launching;
@@ -19,7 +19,7 @@ existing Python version in `../Windows/` remains the stable release.
 
 - Menus use the launcher's dark background, white text and a subtle hover color.
 - Menus close 250 ms after the pointer leaves both the triggering button and menu.
-- App buttons and the collapsed launcher are narrower; text size and height are unchanged.
+- App buttons are narrower; text size and height are unchanged.
 - Launch clicks reuse the last background snapshot instead of waiting for a new CIM scan.
 - A 12-second per-path guard prevents repeated clicks from starting duplicates.
 - Cached status can lag external starts/stops by one refresh round.
@@ -29,6 +29,13 @@ existing Python version in `../Windows/` remains the stable release.
 - Windows does not need Unix child reaping. Rust drops the handles returned by
   Command, and explicit verification handles are closed by an RAII guard.
 - Shortcuts retain their working-directory lookup; that lookup may still add latency.
+
+## Notification area
+
+Click the hamburger to hide the launcher. Left-click the PSX icon near the
+clock to restore it at the same position. If Windows puts it in the overflow
+area, look under the up arrow. The launcher keeps checking app status while
+hidden; the tray icon itself does not display a status badge.
 
 ## Build
 

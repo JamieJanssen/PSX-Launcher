@@ -25,6 +25,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::Win32::UI::Shell::{
+    Shell_NotifyIconW, NOTIFYICONDATAW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+};
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_MENU, ODS_SELECTED};
 
 const APP_NAME: &str = "PSX Launcher";
@@ -35,7 +38,6 @@ const MUTEX_NAME: &str = "Local\\JamieJets.PSXLauncher";
 const BAR_HEIGHT: i32 = 34;
 const HANDLE_WIDTH: i32 = 34;
 const SETTINGS_WIDTH: i32 = 34;
-const MINI_WIDTH: i32 = 62;
 const ITEM_MIN_WIDTH: i32 = 74;
 const ITEM_GAP: i32 = 2;
 
@@ -44,6 +46,7 @@ const TIMER_TOPMOST: usize = 2;
 const TIMER_MENU: usize = 3;
 const WM_STATUS_READY: u32 = WM_APP + 1;
 const WM_ACTION_READY: u32 = WM_APP + 2;
+const WM_TRAY: u32 = WM_APP + 3;
 const WM_MOUSE_LEAVE: u32 = 0x02A3;
 
 const CMD_QUIT_ITEM_BASE: u32 = 10_000;
@@ -87,7 +90,6 @@ enum Region {
     Handle,
     Item(usize),
     Settings,
-    Mini,
 }
 
 struct StatusPayload(Vec<ButtonState>);
@@ -111,7 +113,8 @@ struct AppState {
     action_busy: Vec<bool>,
     item_widths: Vec<i32>,
     expanded_width: i32,
-    collapsed: bool,
+    in_tray: bool,
+    taskbar_created: u32,
     hover: Region,
     menu_open: bool,
     active_menu: HMENU,
@@ -138,7 +141,8 @@ impl AppState {
             action_busy: vec![false; item_count],
             item_widths: vec![ITEM_MIN_WIDTH; item_count],
             expanded_width: HANDLE_WIDTH + SETTINGS_WIDTH + 2,
-            collapsed: false,
+            in_tray: false,
+            taskbar_created: unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) },
             hover: Region::None,
             menu_open: false,
             active_menu: 0,
@@ -218,15 +222,12 @@ impl AppState {
     }
 
     fn window_width(&self) -> i32 {
-        if self.collapsed { MINI_WIDTH } else { self.expanded_width }
+        self.expanded_width
     }
 
     fn region_at(&self, x: i32, y: i32) -> Region {
         if y < 0 || y >= BAR_HEIGHT || x < 0 || x >= self.window_width() {
             return Region::None;
-        }
-        if self.collapsed {
-            return Region::Mini;
         }
         if x < HANDLE_WIDTH {
             return Region::Handle;
@@ -265,48 +266,26 @@ impl AppState {
         fill(hdc, &client, BG);
         frame(hdc, &client, BORDER, 1);
 
-        if self.collapsed {
-            let rect = RECT { left: 1, top: 1, right: client.right - 1, bottom: client.bottom - 1 };
-            fill(hdc, &rect, if self.hover == Region::Mini { PANEL_HOVER } else { PANEL });
-            draw_dot(hdc, 13, BAR_HEIGHT / 2, self.aggregate_colour());
-            draw_text(hdc, self.font, "PSX", RECT { left: 24, top: 0, right: client.right - 7, bottom: BAR_HEIGHT }, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-        } else {
-            draw_hamburger(hdc, self.hover == Region::Handle);
-            for (index, item) in self.config.items.iter().enumerate() {
-                let rect = self.item_rect(index);
-                fill(hdc, &rect, if self.hover == Region::Item(index) { PANEL_HOVER } else { PANEL });
-                draw_dot(hdc, rect.left + 14, BAR_HEIGHT / 2, self.statuses[index].colour());
-                draw_text(
-                    hdc,
-                    self.font,
-                    &item.label,
-                    RECT { left: rect.left + 27, top: 0, right: rect.right - 8, bottom: BAR_HEIGHT },
-                    TEXT,
-                    DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
-                );
-            }
-            let settings_left = client.right - SETTINGS_WIDTH - 1;
-            let rect = RECT { left: settings_left, top: 1, right: client.right - 1, bottom: BAR_HEIGHT - 1 };
-            fill(hdc, &rect, BG);
-            draw_text(hdc, self.font, "⋯", rect, if self.hover == Region::Settings { TEXT } else { MUTED }, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        draw_hamburger(hdc, self.hover == Region::Handle);
+        for (index, item) in self.config.items.iter().enumerate() {
+            let rect = self.item_rect(index);
+            fill(hdc, &rect, if self.hover == Region::Item(index) { PANEL_HOVER } else { PANEL });
+            draw_dot(hdc, rect.left + 14, BAR_HEIGHT / 2, self.statuses[index].colour());
+            draw_text(
+                hdc,
+                self.font,
+                &item.label,
+                RECT { left: rect.left + 27, top: 0, right: rect.right - 8, bottom: BAR_HEIGHT },
+                TEXT,
+                DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+            );
         }
+        let settings_left = client.right - SETTINGS_WIDTH - 1;
+        let rect = RECT { left: settings_left, top: 1, right: client.right - 1, bottom: BAR_HEIGHT - 1 };
+        fill(hdc, &rect, BG);
+        draw_text(hdc, self.font, "⋯", rect, if self.hover == Region::Settings { TEXT } else { MUTED }, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
 
         unsafe { EndPaint(self.hwnd, &paint) };
-    }
-
-    fn aggregate_colour(&self) -> u32 {
-        if self.statuses.iter().any(|state| *state == ButtonState::Error) {
-            RED
-        } else {
-            let active: Vec<_> = self.statuses.iter().filter(|state| **state != ButtonState::Off).collect();
-            if active.is_empty() {
-                OFF_DOT
-            } else if active.iter().any(|state| **state == ButtonState::Partial) {
-                ORANGE
-            } else {
-                GREEN
-            }
-        }
     }
 
     fn invalidate(&self) {
@@ -365,23 +344,39 @@ impl AppState {
         }
         self.dragging = false;
         unsafe { ReleaseCapture() };
-        if !self.drag_moved {
-            self.collapsed = !self.collapsed;
-            let mut rect: RECT = unsafe { zeroed() };
-            unsafe { GetWindowRect(self.hwnd, &mut rect) };
-            let (x, y) = self.clamp_position(rect.left, rect.top, self.window_width(), BAR_HEIGHT);
-            unsafe {
-                SetWindowPos(
-                    self.hwnd,
-                    0,
-                    x,
-                    y,
-                    self.window_width(),
-                    BAR_HEIGHT,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
-            self.invalidate();
+        if !self.drag_moved && self.add_tray_icon() {
+            self.in_tray = true;
+            self.set_hover(Region::None);
+            unsafe { ShowWindow(self.hwnd, SW_HIDE); }
+        }
+    }
+
+    fn tray_data(&self) -> NOTIFYICONDATAW {
+        let mut data: NOTIFYICONDATAW = unsafe { zeroed() };
+        data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        data.hWnd = self.hwnd;
+        data.uID = 1;
+        data
+    }
+
+    fn add_tray_icon(&self) -> bool {
+        let mut data = self.tray_data();
+        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        data.uCallbackMessage = WM_TRAY;
+        data.hIcon = unsafe { LoadIconW(GetModuleHandleW(null()), 1 as *const u16) };
+        let tip = wide("PSX Launcher - click to restore");
+        let mut buffer = [0u16; 128];
+        buffer[..tip.len()].copy_from_slice(&tip);
+        data.szTip = buffer;
+        data.hIcon != 0 && unsafe { Shell_NotifyIconW(NIM_ADD, &data) } != 0
+    }
+
+    fn restore_from_tray(&mut self) {
+        self.in_tray = false;
+        unsafe {
+            Shell_NotifyIconW(NIM_DELETE, &self.tray_data());
+            ShowWindow(self.hwnd, SW_SHOW);
+            SetForegroundWindow(self.hwnd);
         }
     }
 
@@ -684,7 +679,20 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message_id: u32, wparam: WPARA
     }
     let state = &mut *pointer;
 
+    if message_id == state.taskbar_created && state.taskbar_created != 0 {
+        if state.in_tray && !state.add_tray_icon() {
+            state.restore_from_tray();
+        }
+        return 0;
+    }
+
     match message_id {
+        WM_TRAY => {
+            if state.in_tray && lparam as u32 == WM_LBUTTONUP {
+                state.restore_from_tray();
+            }
+            0
+        }
         WM_MEASUREITEM => {
             let measure = &mut *(lparam as *mut MEASUREITEMSTRUCT);
             if measure.CtlType == ODT_MENU {
@@ -744,7 +752,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message_id: u32, wparam: WPARA
         WM_LBUTTONDOWN => {
             let region = state.region_at(get_x_lparam(lparam), get_y_lparam(lparam));
             match region {
-                Region::Handle | Region::Mini => state.begin_drag(),
+                Region::Handle => state.begin_drag(),
                 Region::Item(index) => state.launch(index),
                 Region::Settings => state.show_settings_menu(),
                 Region::None => {}
@@ -772,7 +780,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message_id: u32, wparam: WPARA
                     }
                     state.request_status();
                 }
-                TIMER_TOPMOST if state.config.always_on_top && !state.menu_open => {
+                TIMER_TOPMOST if state.config.always_on_top && !state.menu_open && !state.in_tray => {
                     SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 }
                 _ => {}
@@ -810,6 +818,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message_id: u32, wparam: WPARA
             0
         }
         WM_DESTROY => {
+            if state.in_tray { Shell_NotifyIconW(NIM_DELETE, &state.tray_data()); }
             KillTimer(hwnd, TIMER_STATUS);
             KillTimer(hwnd, TIMER_TOPMOST);
             KillTimer(hwnd, TIMER_MENU);

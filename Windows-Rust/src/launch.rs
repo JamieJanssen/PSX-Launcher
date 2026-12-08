@@ -42,7 +42,10 @@ pub fn launch_item(item: &LauncherItem) -> Result<(), String> {
             if pending.contains_key(&path_key) { continue; }
             pending.insert(path_key.clone(), now + Duration::from_secs(12));
         }
-        let result = if item.section.eq_ignore_ascii_case("psx") && target.path.is_dir() {
+        let result = if !target.args.is_empty()
+            && !target.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+            Err(format!("Launch arguments require an .exe target: {}", target.path.display()))
+        } else if item.section.eq_ignore_ascii_case("psx") && target.path.is_dir() {
             launch_psx(&target.path, target.hidden)
         } else {
             launch_path(target)
@@ -93,7 +96,7 @@ fn launch_path(target: &LaunchTarget) -> Result<(), String> {
 
     match extension.as_str() {
         "lnk" => launch_shortcut(path),
-        "exe" => shell_execute(path, path.parent(), target.hidden),
+        "exe" => shell_execute_with_args(path, path.parent(), target.hidden, &target.args),
         "bat" | "cmd" => launch_batch(path, target.hidden),
         _ => shell_execute(path, path.parent(), false),
     }
@@ -184,6 +187,11 @@ fn launch_batch(path: &Path, hidden: bool) -> Result<(), String> {
 }
 
 pub fn shell_execute(path: &Path, directory: Option<&Path>, hidden: bool) -> Result<(), String> {
+    shell_execute_with_args(path, directory, hidden, "")
+}
+
+fn shell_execute_with_args(path: &Path, directory: Option<&Path>, hidden: bool, args: &str) -> Result<(), String> {
+    let parameters = (!args.is_empty()).then(|| wide(args));
     let operation = wide("open");
     let file = wide(path.as_os_str());
     let directory_wide = directory.map(|value| wide(value.as_os_str()));
@@ -196,7 +204,7 @@ pub fn shell_execute(path: &Path, directory: Option<&Path>, hidden: bool) -> Res
             0,
             operation.as_ptr(),
             file.as_ptr(),
-            std::ptr::null(),
+            parameters.as_ref().map_or(std::ptr::null(), |value| value.as_ptr()),
             directory_pointer,
             if hidden { SW_HIDE } else { SW_SHOWNORMAL },
         )

@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn quit_does_not_match_another_known_executable_with_same_name() {
         let target = LaunchTarget {
-            path: PathBuf::from(r"Q:\PSXLauncherTest\first\bridge.exe"),
+            args: String::new(), path: PathBuf::from(r"Q:\PSXLauncherTest\first\bridge.exe"),
             hidden: false,
             detection: String::new(),
         };
@@ -214,7 +214,7 @@ mod tests {
     #[test]
     fn custom_detection_still_matches_command_line() {
         let target = LaunchTarget {
-            path: PathBuf::from("Aerowinx.jar"), hidden: false,
+            args: String::new(), path: PathBuf::from("Aerowinx.jar"), hidden: false,
             detection: "-jar Aerowinx.jar".into(),
         };
         let processes = vec![WindowsProcess {

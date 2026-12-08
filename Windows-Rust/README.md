@@ -62,3 +62,17 @@ it, and start it normally. If the INI is missing, a minimal default is created.
 Version `2.0.0-alpha.1` is the first parity port. It must be built and tested on
 Windows before it can replace the Python release.
 
+
+## Launch arguments
+
+For an `.exe` target, keep the executable path in `path1` or `path2` and
+put its optional Windows command-line arguments in `args1` or `args2`:
+
+```ini
+path1 = D:\Games\PSX Addons\PSX SimLink v2.exe
+args1 = --headless
+```
+
+Use double quotes around individual values containing spaces. Leave arguments
+blank for other target types. For a `.lnk`, configure arguments in the shortcut
+itself. Existing INI files are not replaced; add the optional keys manually.

@@ -4,11 +4,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_CONFIG: &str = "[Launcher]\r\nalways_on_top = true\r\nx = 80\r\ny = 80\r\n\r\n[PSX]\r\nenabled = true\r\npath1 = C:\\Games\\Aerowinx\r\ndetect1 = -jar Aerowinx.jar\r\npath2 =\r\ndetect2 =\r\nlabel = PSX\r\nhidden1 = false\r\nhidden2 = false\r\n";
+pub const DEFAULT_CONFIG: &str = "[Launcher]\r\nalways_on_top = true\r\nx = 80\r\ny = 80\r\n\r\n[PSX]\r\nenabled = true\r\npath1 = C:\\Games\\Aerowinx\r\nargs1 =\r\ndetect1 = -jar Aerowinx.jar\r\npath2 =\r\nargs2 =\r\ndetect2 =\r\nlabel = PSX\r\nhidden1 = false\r\nhidden2 = false\r\n";
 
 #[derive(Clone, Debug)]
 pub struct LaunchTarget {
     pub path: PathBuf,
+    pub args: String,
     pub hidden: bool,
     pub detection: String,
 }
@@ -92,6 +93,7 @@ pub fn load() -> Result<AppConfig, String> {
             }
             targets.push(LaunchTarget {
                 path: PathBuf::from(expand_environment(raw_path)),
+                args: values.get(&format!("args{index}")).cloned().unwrap_or_default(),
                 hidden: parse_bool(
                     values
                         .get(&format!("hidden{index}"))

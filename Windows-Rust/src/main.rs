@@ -7,6 +7,7 @@ mod config;
 mod launch;
 mod processes;
 mod win;
+mod settings;
 
 use config::{AppConfig, LauncherItem};
 use processes::{inventory, target_is_running};
@@ -47,10 +48,12 @@ const TIMER_MENU: usize = 3;
 const WM_STATUS_READY: u32 = WM_APP + 1;
 const WM_ACTION_READY: u32 = WM_APP + 2;
 const WM_TRAY: u32 = WM_APP + 3;
+const WM_RELOAD_SETTINGS: u32 = WM_APP + 4;
+const CMD_TOGGLE_BAR: u32 = 20_004;
 const WM_MOUSE_LEAVE: u32 = 0x02A3;
 
 const CMD_QUIT_ITEM_BASE: u32 = 10_000;
-const CMD_EDIT_INI: u32 = 20_001;
+const CMD_SETTINGS: u32 = 20_001;
 const CMD_ABOUT: u32 = 20_002;
 const CMD_QUIT: u32 = 20_003;
 
@@ -92,7 +95,7 @@ enum Region {
     Settings,
 }
 
-struct StatusPayload(Vec<ButtonState>);
+struct StatusPayload(Vec<ButtonState>, u64);
 
 enum ActionKind {
     Launch,
@@ -111,6 +114,8 @@ struct AppState {
     statuses: Vec<ButtonState>,
     launch_locked_until: Vec<Option<Instant>>,
     action_busy: Vec<bool>,
+    settings_generation: u64,
+    reload_pending: bool,
     item_widths: Vec<i32>,
     expanded_width: i32,
     in_tray: bool,
@@ -141,6 +146,8 @@ impl AppState {
             statuses: vec![ButtonState::Off; item_count],
             launch_locked_until: vec![None; item_count],
             action_busy: vec![false; item_count],
+            settings_generation: 0,
+            reload_pending: false,
             item_widths: vec![ITEM_MIN_WIDTH; item_count],
             expanded_width: HANDLE_WIDTH + SETTINGS_WIDTH + 2,
             in_tray: false,
@@ -410,7 +417,7 @@ impl AppState {
     }
 
     fn launch(&mut self, index: usize) {
-        if index >= self.config.items.len() || self.action_busy[index] {
+        if self.reload_pending || index >= self.config.items.len() || self.action_busy[index] {
             return;
         }
         self.action_busy[index] = true;
@@ -430,7 +437,7 @@ impl AppState {
     }
 
     fn quit_item(&mut self, index: usize) {
-        if index >= self.config.items.len() || self.action_busy[index] {
+        if self.reload_pending || index >= self.config.items.len() || self.action_busy[index] {
             return;
         }
         self.action_busy[index] = true;
@@ -527,11 +534,11 @@ impl AppState {
         if menu == 0 {
             return;
         }
-        let edit = wide("Edit INI");
+        let edit = wide("Settings...");
         let about = wide(&format!("About ({APP_VERSION})"));
         let quit = wide("Quit");
         unsafe {
-            AppendMenuW(menu, MF_OWNERDRAW, CMD_EDIT_INI as usize, edit.as_ptr());
+            AppendMenuW(menu, MF_OWNERDRAW, CMD_SETTINGS as usize, edit.as_ptr());
             AppendMenuW(menu, MF_OWNERDRAW, CMD_ABOUT as usize, about.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             AppendMenuW(menu, MF_OWNERDRAW, CMD_QUIT as usize, quit.as_ptr());
@@ -556,8 +563,8 @@ impl AppState {
         self.end_menu();
         unsafe { DestroyMenu(menu); DeleteObject(brush); };
         match command {
-            CMD_EDIT_INI => {
-                if let Err(error) = launch::shell_execute(&self.config.path, self.config.path.parent(), false) {
+            CMD_SETTINGS => {
+                if let Err(error) = settings::show(self.hwnd, self.config.path.clone()) {
                     message(self.hwnd, &error, MB_OK | MB_ICONERROR);
                 }
             }
@@ -573,6 +580,64 @@ impl AppState {
         }
     }
 
+    fn tray_menu(&mut self) {
+        unsafe {
+            let menu = CreatePopupMenu();
+            if menu == 0 { return; }
+            let toggle = if self.in_tray { "Show Launcher" } else { "Hide Launcher" };
+            for (id, label) in [(CMD_TOGGLE_BAR, toggle), (CMD_SETTINGS, "Settings..."), (CMD_QUIT, "Quit")] {
+                AppendMenuW(menu, MF_STRING, id as usize, wide(label).as_ptr());
+            }
+            let mut cursor: POINT = zeroed();
+            GetCursorPos(&mut cursor);
+            let was_hidden = self.in_tray;
+            // Let the shell dismiss the menu when the user clicks elsewhere.
+            SetForegroundWindow(self.hwnd);
+            let choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                cursor.x, cursor.y, 0, self.hwnd, null()) as u32;
+            DestroyMenu(menu);
+            PostMessageW(self.hwnd, WM_NULL, 0, 0);
+            match choice {
+                CMD_TOGGLE_BAR if was_hidden => self.restore_from_tray(),
+                CMD_TOGGLE_BAR => { self.in_tray = true; ShowWindow(self.hwnd, SW_HIDE); }
+                CMD_SETTINGS => if let Err(error) = settings::show(self.hwnd, self.config.path.clone()) {
+                    message(self.hwnd, &error, MB_OK | MB_ICONERROR);
+                },
+                CMD_QUIT => { PostMessageW(self.hwnd, WM_CLOSE, 0, 0); }
+                _ => {}
+            }
+        }
+    }
+
+    fn reload_settings(&mut self) {
+        self.reload_pending = self.action_busy.iter().any(|busy| *busy);
+        if self.reload_pending { return; }
+        let config = match config::load() {
+            Ok(config) => config,
+            Err(error) => { message(self.hwnd, &error, MB_OK | MB_ICONERROR); return; }
+        };
+        let mut position: RECT = unsafe { zeroed() };
+        unsafe { GetWindowRect(self.hwnd, &mut position); }
+        self.settings_generation = self.settings_generation.wrapping_add(1);
+        self.config = config;
+        let count = self.config.items.len();
+        self.statuses = vec![ButtonState::Off; count];
+        self.launch_locked_until = vec![None; count];
+        self.action_busy = vec![false; count];
+        self.item_widths = vec![ITEM_MIN_WIDTH; count];
+        self.hover = Region::None;
+        self.calculate_layout();
+        let (x, y) = self.clamp_position(position.left, position.top, self.expanded_width, BAR_HEIGHT);
+        unsafe {
+            SetWindowPos(self.hwnd, if self.config.always_on_top { HWND_TOPMOST } else { HWND_NOTOPMOST },
+                x, y, self.expanded_width, BAR_HEIGHT, SWP_NOACTIVATE);
+        }
+        let snapshot = processes::cached_inventory();
+        let states = self.config.items.iter().map(|item| status_for_item(item, &snapshot)).collect();
+        self.apply_status(Box::new(StatusPayload(states, self.settings_generation)));
+        self.request_status();
+    }
+
     fn request_status(&mut self) {
         if self.status_busy.swap(true, Ordering::AcqRel) {
             return;
@@ -580,6 +645,7 @@ impl AppState {
         let items = self.config.items.clone();
         let hwnd = self.hwnd;
         let busy = Arc::clone(&self.status_busy);
+        let generation = self.settings_generation;
         thread::spawn(move || {
             let processes = inventory();
             let states = items
@@ -587,7 +653,7 @@ impl AppState {
                 .map(|item| status_for_item(item, &processes))
                 .collect();
             busy.store(false, Ordering::Release);
-            let payload = Box::new(StatusPayload(states));
+            let payload = Box::new(StatusPayload(states, generation));
             let raw = Box::into_raw(payload);
             if unsafe { PostMessageW(hwnd, WM_STATUS_READY, 0, raw as isize) } == 0 {
                 unsafe { drop(Box::from_raw(raw)) };
@@ -596,7 +662,7 @@ impl AppState {
     }
 
     fn apply_status(&mut self, payload: Box<StatusPayload>) {
-        if payload.0.len() == self.statuses.len() {
+        if payload.1 == self.settings_generation && payload.0.len() == self.statuses.len() {
             let badge = if payload.0.contains(&ButtonState::Partial) {
                 Some(ORANGE)
             } else if payload.0.contains(&ButtonState::Running) {
@@ -711,9 +777,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message_id: u32, wparam: WPARA
     }
 
     match message_id {
+        WM_RELOAD_SETTINGS => { state.reload_settings(); 0 }
         WM_TRAY => {
             if lparam as u32 == WM_LBUTTONUP {
                 state.restore_from_tray();
+            } else if lparam as u32 == WM_RBUTTONUP {
+                state.tray_menu();
             }
             0
         }
@@ -721,7 +790,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message_id: u32, wparam: WPARA
             let measure = &mut *(lparam as *mut MEASUREITEMSTRUCT);
             if measure.CtlType == ODT_MENU {
                 measure.itemHeight = 28;
-                measure.itemWidth = if measure.itemID >= CMD_QUIT_ITEM_BASE && measure.itemID < CMD_EDIT_INI { 112 } else { 200 };
+                measure.itemWidth = if measure.itemID >= CMD_QUIT_ITEM_BASE && measure.itemID < CMD_SETTINGS { 112 } else { 200 };
                 1
             } else { DefWindowProcW(hwnd, message_id, wparam, lparam) }
         }
@@ -730,7 +799,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message_id: u32, wparam: WPARA
             if draw.CtlType == ODT_MENU {
                 fill(draw.hDC, &draw.rcItem, if draw.itemState & ODS_SELECTED != 0 { PANEL_HOVER } else { BG });
                 let label = match draw.itemID {
-                    CMD_EDIT_INI => "Edit INI".to_string(),
+                    CMD_SETTINGS => "Settings...".to_string(),
                     CMD_ABOUT => format!("About ({APP_VERSION})"),
                     CMD_QUIT => "Quit".to_string(),
                     _ => "Quit apps".to_string(),
@@ -820,6 +889,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message_id: u32, wparam: WPARA
         WM_ACTION_READY => {
             if lparam != 0 {
                 state.apply_action(Box::from_raw(lparam as *mut ActionPayload));
+                if state.reload_pending { state.reload_settings(); }
             }
             0
         }
@@ -937,6 +1007,7 @@ fn main() {
         state.add_tray_icon();
         let mut message_data: MSG = unsafe { zeroed() };
         while unsafe { GetMessageW(&mut message_data, 0, 0, 0) } > 0 {
+            if settings::handle_dialog_message(&message_data) { continue; }
             unsafe {
                 TranslateMessage(&message_data);
                 DispatchMessageW(&message_data);

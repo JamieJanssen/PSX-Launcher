@@ -39,6 +39,18 @@ hidden. The PSX icon also stays visible while the launcher is open. Its badge
 is green when all active buttons are fully running, orange when any button is
 partially running, and absent when no configured app is running.
 
+## Settings
+
+Open **Settings...** from the launcher's three-dot menu or by right-clicking
+the PSX icon in the Windows notification area. The tray menu also lets you
+show or hide the launcher and quit it.
+
+Drag entries in the vertical list to change their order on the launcher.
+Select an entry to edit its two paths and optional arguments, or use **Browse...**
+to pick an executable or shortcut. **Save** writes the INI and updates the
+launcher without restarting it. Running apps are not stopped or restarted.
+**Cancel** discards all unsaved changes.
+
 ## Build
 
 Install Rust with the MSVC toolchain and Microsoft C++ Build Tools, then run:
@@ -75,4 +87,4 @@ args1 = --headless
 
 Use double quotes around individual values containing spaces. Leave arguments
 blank for other target types. For a `.lnk`, configure arguments in the shortcut
-itself. Existing INI files are not replaced; add the optional keys manually.
+itself. Existing INI files are not replaced. Set arguments in Settings or add the optional keys manually.

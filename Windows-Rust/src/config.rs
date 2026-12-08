@@ -43,12 +43,18 @@ pub fn executable_dir() -> io::Result<PathBuf> {
 }
 
 pub fn load() -> Result<AppConfig, String> {
-    let path = executable_dir()
-        .map_err(|error| format!("Cannot determine executable directory: {error}"))?
-        .join("psx_app_launcher.ini");
+    let dir = executable_dir()
+        .map_err(|error| format!("Cannot determine executable directory: {error}"))?;
+    let path = dir.join("PSX Launcher.ini");
 
     if !path.exists() {
-        fs::write(&path, DEFAULT_CONFIG)
+        let legacy = dir.join("psx_app_launcher.ini");
+        let initial = match fs::read(&legacy) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => DEFAULT_CONFIG.as_bytes().to_vec(),
+            Err(error) => return Err(format!("Cannot read previous configuration:\n{}\n\n{error}", legacy.display())),
+        };
+        fs::write(&path, initial)
             .map_err(|error| format!("Cannot create configuration:\n{}\n\n{error}", path.display()))?;
     }
 

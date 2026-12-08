@@ -32,7 +32,7 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_MENU, ODS_SELECTED};
 
 const APP_NAME: &str = "PSX Launcher";
-const APP_VERSION: &str = "2.0.0-alpha.1";
+const APP_VERSION: &str = "2.0 beta 1";
 const CLASS_NAME: &str = "JamieJets.PSXLauncherRust.Window";
 const MUTEX_NAME: &str = "Local\\JamieJets.PSXLauncher";
 
@@ -49,7 +49,7 @@ const WM_STATUS_READY: u32 = WM_APP + 1;
 const WM_ACTION_READY: u32 = WM_APP + 2;
 const WM_TRAY: u32 = WM_APP + 3;
 const WM_RELOAD_SETTINGS: u32 = WM_APP + 4;
-const CMD_TOGGLE_BAR: u32 = 20_004;
+const CMD_SHOW_BAR: u32 = 20_004;
 const WM_MOUSE_LEAVE: u32 = 0x02A3;
 
 const CMD_QUIT_ITEM_BASE: u32 = 10_000;
@@ -584,13 +584,14 @@ impl AppState {
         unsafe {
             let menu = CreatePopupMenu();
             if menu == 0 { return; }
-            let toggle = if self.in_tray { "Show Launcher" } else { "Hide Launcher" };
-            for (id, label) in [(CMD_TOGGLE_BAR, toggle), (CMD_SETTINGS, "Settings..."), (CMD_QUIT, "Quit")] {
+            if self.in_tray {
+                AppendMenuW(menu, MF_STRING, CMD_SHOW_BAR as usize, wide("Show Launcher").as_ptr());
+            }
+            for (id, label) in [(CMD_SETTINGS, "Settings..."), (CMD_QUIT, "Quit")] {
                 AppendMenuW(menu, MF_STRING, id as usize, wide(label).as_ptr());
             }
             let mut cursor: POINT = zeroed();
             GetCursorPos(&mut cursor);
-            let was_hidden = self.in_tray;
             // Let the shell dismiss the menu when the user clicks elsewhere.
             SetForegroundWindow(self.hwnd);
             let choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -598,8 +599,7 @@ impl AppState {
             DestroyMenu(menu);
             PostMessageW(self.hwnd, WM_NULL, 0, 0);
             match choice {
-                CMD_TOGGLE_BAR if was_hidden => self.restore_from_tray(),
-                CMD_TOGGLE_BAR => { self.in_tray = true; ShowWindow(self.hwnd, SW_HIDE); }
+                CMD_SHOW_BAR => self.restore_from_tray(),
                 CMD_SETTINGS => if let Err(error) = settings::show(self.hwnd, self.config.path.clone()) {
                     message(self.hwnd, &error, MB_OK | MB_ICONERROR);
                 },

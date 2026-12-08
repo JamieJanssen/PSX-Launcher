@@ -5,7 +5,7 @@ A compact, frameless launcher for Aerowinx PSX and related applications on Windo
 ## Current versions
 
 - Windows (Python): 1.3a
-- Windows (Rust): 2.0.0-alpha.1 — experimental
+- Windows (Rust): 2.0 beta 1
 - macOS: 1.4
 - macOS (Rust): 2.0.0-alpha.1 — experimental
 
@@ -35,7 +35,8 @@ On macOS, one low-priority `osascript` snapshot supplies bundle identifiers and 
 
 ## Configuration
 
-Both Windows launchers store `psx_app_launcher.ini` beside their executable.
+Windows-Rust stores `PSX Launcher.ini` beside `PSX Launcher.exe`. The Windows
+Python release still uses `psx_app_launcher.ini`.
 
 Both macOS launchers store it at:
 

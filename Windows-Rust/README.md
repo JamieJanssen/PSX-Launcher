@@ -6,7 +6,7 @@ existing Python version in `../Windows/` remains the stable release.
 ## Goals
 
 - one native Windows executable without Python, Tkinter or PyInstaller;
-- the same `psx_app_launcher.ini` format and location beside the executable;
+- the same INI format, now named `PSX Launcher.ini` beside the executable;
 - compact borderless always-on-top interface;
 - hamburger click to hide in the notification area and hold/drag to move;
 - window position persistence and monitor-boundary clamping;
@@ -43,9 +43,10 @@ partially running, and absent when no configured app is running.
 
 Open **Settings...** from the launcher's three-dot menu or by right-clicking
 the PSX icon in the Windows notification area. The tray menu also lets you
-show or hide the launcher and quit it.
+restore the launcher when hidden or quit it.
 
 Drag entries in the vertical list to change their order on the launcher.
+The insertion line shows exactly where the entry will land.
 Select an entry to edit its two paths and optional arguments, or use **Browse...**
 to pick an executable or shortcut. **Save** writes the INI and updates the
 launcher without restarting it. Running apps are not stopped or restarted.
@@ -57,22 +58,23 @@ Install Rust with the MSVC toolchain and Microsoft C++ Build Tools, then run:
 
 ```powershell
 cd Windows-Rust
-cargo build --release
+.\build-app.ps1
 ```
 
 The executable is written to:
 
 ```text
-target\release\psx-launcher-rust.exe
+target\release\PSX Launcher.exe
 ```
 
-Copy or rename it to `PSX Launcher.exe`, place `psx_app_launcher.ini` beside
-it, and start it normally. If the INI is missing, a minimal default is created.
+Put the executable beside your existing INI and start it. If
+`PSX Launcher.ini` is missing, the launcher copies `psx_app_launcher.ini` to
+the new name without removing the original. If neither exists, it creates
+a default configuration. If both exist, `PSX Launcher.ini` takes precedence.
 
 ## Test status
 
-Version `2.0.0-alpha.1` is the first parity port. It must be built and tested on
-Windows before it can replace the Python release.
+Version `2.0 beta 1` is a Windows-Rust beta.
 
 
 ## Launch arguments

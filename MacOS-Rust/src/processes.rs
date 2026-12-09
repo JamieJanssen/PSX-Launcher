@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::io;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::thread;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -144,11 +146,26 @@ pub fn quit_item(item:&LauncherItem)->Result<(),String> {
                     "if application id \"{escaped}\" is running then\n tell application id \"{escaped}\" to quit\nend if"
                 );
                 match Command::new("/usr/bin/osascript").args(["-e", &script]).output() {
-                    Ok(output) if output.status.success() => {}
+                    Ok(output) if output.status.success() => {
+                        // A background bundle may not receive Apple Events even
+                        // though its executable is still alive. Give normal Quit
+                        // time to finish before falling back to an exact path.
+                        if let Err(error) = terminate_exact(&exe, true) {
+                            errors.push(format!("Cannot quit {}: {error}", target.path.display()));
+                        }
+                    }
                     Ok(output) => {
                         // Some applications report cancellation while completing Quit.
                         // Suppress the original error only after a positive exit check.
-                        if !confirm_app_stopped(&escaped) {
+                        let stopped = confirm_app_stopped(&escaped);
+                        let exact = matching_pids(&exe);
+                        let background = stopped && exact.as_ref().is_ok_and(|pids| !pids.is_empty());
+                        let original_error = String::from_utf8_lossy(&output.stderr);
+                        if background && !original_error.contains("(-128)") {
+                            if let Err(error) = terminate_exact(&exe, false) {
+                                errors.push(format!("Cannot quit {}: {error}", target.path.display()));
+                            }
+                        } else if !stopped || !exact.is_ok_and(|pids| pids.is_empty()) {
                             errors.push(format!(
                                 "Cannot quit {}:\n{}",
                                 target.path.display(),
@@ -160,8 +177,12 @@ pub fn quit_item(item:&LauncherItem)->Result<(),String> {
                         "Cannot quit {}: {error}", target.path.display(),
                     )),
                 }
-            } else { terminate_exact(&exe); }
-        } else { terminate_exact(&target.path); }
+            } else if let Err(error) = terminate_exact(&exe, false) {
+                errors.push(format!("Cannot quit {}: {error}", target.path.display()));
+            }
+        } else if let Err(error) = terminate_exact(&target.path, false) {
+            errors.push(format!("Cannot quit {}: {error}", target.path.display()));
+        }
     }
     if errors.is_empty(){Ok(())}else{Err(errors.join("\n"))}
 }
@@ -189,13 +210,53 @@ fn confirm_app_stopped(escaped_bundle_id: &str) -> bool {
     }
 }
 
-fn terminate_exact(path:&Path) {
-    let target=path.canonicalize().unwrap_or_else(|_|path.to_path_buf()).to_string_lossy().into_owned();
-    if let Ok(output)=Command::new("/bin/ps").args(["-axo","pid=,command="]).output() {
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let line=line.trim(); let Some((pid,command))=line.split_once(char::is_whitespace) else{continue;}; let command=command.trim();
-            if (command==target||command.starts_with(&(target.clone()+" ")))&&let Ok(pid)=pid.parse::<i32>() { unsafe{libc::kill(pid,libc::SIGTERM);} }
+fn process_path(pid: i32) -> Option<PathBuf> {
+    let mut buffer = [0u8; 4096];
+    let length = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    if length <= 0 { return None; }
+    let end = buffer.iter().position(|byte| *byte == 0)?;
+    let path = PathBuf::from(OsStr::from_bytes(&buffer[..end]));
+    Some(path.canonicalize().unwrap_or(path))
+}
+
+fn matching_pids(path: &Path) -> io::Result<Vec<i32>> {
+    let target = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let output = Command::new("/bin/ps").args(["-x", "-o", "pid="]).output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("could not list processes"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).split_whitespace()
+        .filter_map(|value| value.parse::<i32>().ok())
+        .filter(|&pid| pid > 1 && pid as u32 != std::process::id()
+            && process_path(pid).as_ref() == Some(&target))
+        .collect())
+}
+
+fn terminate_exact(path: &Path, allow_graceful_exit: bool) -> io::Result<()> {
+    let target = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let mut pids = matching_pids(&target)?;
+    let still_matches = |pid: i32| process_path(pid).as_ref() == Some(&target);
+    if allow_graceful_exit {
+        for _ in 0..8 {
+            if pids.is_empty() { return Ok(()); }
+            thread::sleep(Duration::from_millis(250));
+            pids.retain(|pid| still_matches(*pid));
         }
+    }
+    for &pid in &pids {
+        if still_matches(pid) && unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ESRCH) { return Err(error); }
+        }
+    }
+    for _ in 0..8 {
+        if !pids.iter().copied().any(still_matches) { return Ok(()); }
+        thread::sleep(Duration::from_millis(250));
+    }
+    if pids.iter().copied().any(still_matches) {
+        Err(io::Error::other("process is still running after SIGTERM"))
+    } else {
+        Ok(())
     }
 }
 

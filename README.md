@@ -7,7 +7,7 @@ A compact, frameless launcher for Aerowinx PSX and related applications on Windo
 - Windows (Python): 1.3a
 - Windows (Rust): 2.0 beta 1
 - macOS: 1.4
-- macOS (Rust): 2.0.0-alpha.1 — experimental
+- macOS (Rust): 2.0 beta 1
 
 The separate native Rust port lives in [`Windows-Rust/`](Windows-Rust/). The
 existing Python version in `Windows/` remains the stable Windows release.
@@ -38,10 +38,12 @@ On macOS, one low-priority `osascript` snapshot supplies bundle identifiers and 
 Windows-Rust stores `PSX Launcher.ini` beside `PSX Launcher.exe`. The Windows
 Python release still uses `psx_app_launcher.ini`.
 
-Both macOS launchers store it at:
+The macOS Python launcher stores its INI at:
 
 ```text
 ~/Library/Application Support/PSX Launcher/psx_app_launcher.ini
 ```
+
+macOS Rust uses `PSX Launcher.ini` in the same folder.
 
 The launcher supports up to two configured paths per button. Use `enabled`, `path1`, `path2`, `hidden1`, `hidden2`, `detect1` and `detect2` in each application section.

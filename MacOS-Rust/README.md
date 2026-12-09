@@ -13,7 +13,7 @@ chmod +x build-app.sh
 ./build-app.sh
 ```
 
-The app is written to `~/Applications/PSX Launcher Rust.app`. Cargo's build
+The app is written to `~/Applications/PSX Launcher.app`. Cargo's build
 cache is kept outside the repository in
 `~/Library/Caches/PSX-Launcher-Rust/target`.
 
@@ -26,7 +26,7 @@ For one universal Apple-silicon + Intel bundle:
 The working INI remains compatible with the Python launcher and is stored at:
 
 ```text
-~/Library/Application Support/PSX Launcher/psx_app_launcher.ini
+~/Library/Application Support/PSX Launcher/PSX Launcher.ini
 ```
 
 Version `2.0.0-alpha.1` must be built and tested on macOS before it can replace
@@ -62,3 +62,14 @@ containing spaces. Arguments are passed without invoking a shell.
 Inline arguments after a `.app` path also work; an explicit `argsN` takes
 precedence. Arguments only apply when starting a new process. Non-bundle
 executables with arguments are launched directly rather than via Finder.
+
+## Settings (2.0 beta 1)
+
+Open **Settings…** from the three-dot menu or by right-clicking the menu bar
+icon. Drag entries to reorder them; the blue insertion line shows the drop
+position. Select an entry to edit its paths and arguments. **Save** applies
+changes without restarting the launcher or any running app. The menu bar menu
+also offers **Show Launcher** and **Quit**.
+
+If the new INI does not exist, the launcher copies the existing
+`psx_app_launcher.ini` to `PSX Launcher.ini` without removing the original.

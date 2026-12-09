@@ -1,6 +1,6 @@
 [package]
 name = "psx-launcher-macos-rust"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 edition = "2024"
 
 [dependencies]

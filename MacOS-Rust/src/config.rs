@@ -39,11 +39,19 @@ pub fn config_dir() -> Result<PathBuf, String> {
 pub fn load() -> Result<AppConfig, String> {
     let directory = config_dir()?;
     fs::create_dir_all(&directory).map_err(|e| format!("Cannot create configuration directory:\n{}\n\n{e}", directory.display()))?;
-    let path = directory.join("psx_app_launcher.ini");
+    let path = directory.join("PSX Launcher.ini");
+    if !path.exists() {
+        let legacy = directory.join("psx_app_launcher.ini");
+        match fs::read(&legacy) {
+            Ok(bytes) => fs::write(&path, bytes).map_err(|e| format!("Cannot migrate configuration: {e}"))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Cannot read previous configuration: {e}")),
+        }
+    }
     if !path.exists() {
         if let Ok(executable) = env::current_exe() {
             if let Some(macos_dir) = executable.parent() {
-                let bundled = macos_dir.join("../Resources/psx_app_launcher.ini");
+                let bundled = macos_dir.join("../Resources/PSX Launcher.ini");
                 if bundled.is_file() { let _ = fs::copy(bundled, &path); }
             }
         }
@@ -52,6 +60,10 @@ pub fn load() -> Result<AppConfig, String> {
         fs::write(&path, DEFAULT_CONFIG).map_err(|e| format!("Cannot create configuration:\n{}\n\n{e}", path.display()))?;
     }
     let text = fs::read_to_string(&path).map_err(|e| format!("Cannot read configuration:\n{}\n\n{e}", path.display()))?;
+    parse_config(path, &text)
+}
+
+pub(crate) fn parse_config(path: PathBuf, text: &str) -> Result<AppConfig, String> {
     let (values, order) = parse_ini(text.trim_start_matches('\u{feff}'));
     let launcher = values.get("launcher");
     let always_on_top = launcher.and_then(|v| v.get("always_on_top")).map(|v| parse_bool(v, true)).unwrap_or(true);

@@ -4,6 +4,8 @@ compile_error!("PSX Launcher Rust for macOS can only be built on macOS.");
 mod config;
 mod processes;
 mod status_icon;
+mod settings;
+use std::sync::{Arc, Mutex};
 
 use config::AppConfig;
 use eframe::egui::{self, Color32, FontId, Pos2, Sense, Vec2, ViewportCommand, ViewportId};
@@ -15,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
 
-const VERSION:&str="2.0.0-alpha.1";
+const VERSION:&str="2.0 beta 1";
 const HEIGHT:f32=28.0;
 const HANDLE:f32=28.0;
 const SETTINGS:f32=28.0;
@@ -31,10 +33,13 @@ const RED:Color32=Color32::from_rgb(0xdf,0x64,0x64);
 
 #[derive(Clone,Copy,PartialEq)] enum State{Off,Partial,Running,Error}
 impl State{fn color(self)->Color32{match self{Self::Off=>OFF,Self::Partial=>ORANGE,Self::Running=>GREEN,Self::Error=>RED}}}
-enum Event{Status(Vec<State>),Action(usize,bool,Result<(),String>),ShowLauncher}
+enum Event{Status(u64, Vec<State>),Action(usize,bool,Result<(),String>),ShowLauncher,OpenSettings,Quit}
 #[derive(Clone,Copy)] enum Menu{Item(usize,f32),Settings(f32),About(f32)}
 
+type PollConfig = Arc<Mutex<(u64, Vec<config::LauncherItem>)>>;
+
 struct LauncherApp{
+    settings: Option<settings::Settings>, poll_config: PollConfig, generation: u64,
     config:AppConfig,status:Vec<State>,confirmed_status:Vec<State>,locked:Vec<Option<Instant>>,busy:Vec<bool>,widths:Vec<f32>,hidden:bool,
     status_icon:Option<status_icon::StatusIcon>,icon_attempted:bool,stop_status:Sender<()>,
     menu_left_at:Option<Instant>,menu_app_was_active:bool,menu_focus_requested:bool,menu_had_focus:bool,menu:Option<Menu>,tx:Sender<Event>,rx:Receiver<Event>,last_pos:Pos2,
@@ -45,7 +50,8 @@ impl LauncherApp{
         let widths:Vec<_>=config.items.iter().map(|item|(38.0+item.label.chars().count() as f32*6.5).max(58.0)).collect();
         let count=config.items.len(); let x=config.x as f32; let y=config.y as f32;
         let (stop_status, stop_rx) = mpsc::channel();
-        let poll_items = config.items.clone();
+        let poll_config = Arc::new(Mutex::new((0, config.items.clone())));
+        let worker_config = Arc::clone(&poll_config);
         let status_tx = tx.clone();
         thread::spawn(move || {
             let mut delay = Duration::from_secs(2);
@@ -55,22 +61,58 @@ impl LauncherApp{
                     _ => break,
                 }
                 let started = Instant::now();
+                let (generation, poll_items) = worker_config.lock().unwrap().clone();
                 let snapshot = processes::snapshot();
                 let states = poll_items.iter().map(|item| {
                     let (any, all) = processes::item_state(item, &snapshot);
                     if all { State::Running } else if any { State::Partial } else { State::Off }
                 }).collect();
-                if status_tx.send(Event::Status(states)).is_err() { break; }
+                if status_tx.send(Event::Status(generation, states)).is_err() { break; }
                 ctx.request_repaint();
                 delay = Duration::from_secs(5).saturating_sub(started.elapsed());
             }
         });
-        Self{config,status:vec![State::Off;count],confirmed_status:vec![State::Off;count],locked:vec![None;count],busy:vec![false;count],widths,hidden:false,status_icon:None,icon_attempted:false,stop_status,menu_left_at:None,menu_app_was_active:false,menu_focus_requested:false,menu_had_focus:false,menu:None,tx,rx,last_pos:Pos2::new(x,y)}
+        Self{settings:None,poll_config,generation:0,config,status:vec![State::Off;count],confirmed_status:vec![State::Off;count],locked:vec![None;count],busy:vec![false;count],widths,hidden:false,status_icon:None,icon_attempted:false,stop_status,menu_left_at:None,menu_app_was_active:false,menu_focus_requested:false,menu_had_focus:false,menu:None,tx,rx,last_pos:Pos2::new(x,y)}
     }
-    fn process_events(&mut self){
+    fn open_settings(&mut self) {
+        if self.settings.is_none() {
+            match settings::Settings::open(self.config.path.clone()) {
+                Ok(editor) => self.settings = Some(editor),
+                Err(error) => show_error(&error),
+            }
+        }
+    }
+    fn show_settings(&mut self, ctx: &egui::Context) {
+        let Some(editor) = &mut self.settings else { return; };
+        let busy = self.busy.iter().any(|value| *value);
+        let mut result = (false, None);
+        ctx.show_viewport_immediate(ViewportId::from_hash_of("psx-settings-editor"),
+            egui::ViewportBuilder::default().with_title("PSX Launcher Settings")
+                .with_inner_size([625.0, 360.0]).with_resizable(false),
+            |popup, _| { result = editor.draw(popup, busy); });
+        if result.0 { self.settings = None; }
+        if let Some(config) = result.1 {
+            self.generation = self.generation.wrapping_add(1);
+            *self.poll_config.lock().unwrap() = (self.generation, config.items.clone());
+            let count = config.items.len();
+            self.widths = config.items.iter().map(|item|(38.0+item.label.chars().count() as f32*6.5).max(58.0)).collect();
+            let width = HANDLE + SETTINGS + self.widths.iter().sum::<f32>()
+                + 2.0 * count.saturating_sub(1) as f32;
+            self.status = vec![State::Off; count];
+            self.confirmed_status = self.status.clone();
+            self.locked = vec![None; count];
+            self.busy = vec![false; count];
+            self.menu = None;
+            self.config = config;
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(width, HEIGHT)));
+        }
+    }
+    fn process_events(&mut self, ctx: &egui::Context){
         while let Ok(event)=self.rx.try_recv(){match event{
             Event::ShowLauncher => { self.hidden = false; }
-            Event::Status(states)=>{self.confirmed_status=states.clone();let now=Instant::now();for(i,state)in states.into_iter().enumerate(){self.status[i]=if state==State::Off&&self.locked[i].is_some_and(|t|t>now){State::Running}else{if state!=State::Off{self.locked[i]=None;}state};}}
+            Event::OpenSettings => { self.hidden = false; self.open_settings(); }
+            Event::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Event::Status(generation, states)=>{if generation != self.generation { continue; } self.confirmed_status=states.clone();let now=Instant::now();for(i,state)in states.into_iter().enumerate(){self.status[i]=if state==State::Off&&self.locked[i].is_some_and(|t|t>now){State::Running}else{if state!=State::Off{self.locked[i]=None;}state};}}
             Event::Action(index,quit,result)=>{self.busy[index]=false;match result{Ok(())=>{if quit{self.status[index]=State::Off;self.locked[index]=None;}else{self.status[index]=State::Running;}},Err(error)=>{self.status[index]=State::Error;self.locked[index]=None;show_error(&error);}}}
         }}
     }
@@ -102,11 +144,11 @@ impl LauncherApp{
         let app_active = mac_app_is_active();
         let lost_app_focus = self.menu_app_was_active && !app_active;
         self.menu_app_was_active |= app_active;
-        let mut close=lost_app_focus;let mut action=None;let id=ViewportId::from_hash_of("psx-launcher-popup");
+        let mut close=lost_app_focus;let mut action=None;let mut open_settings=false;let id=ViewportId::from_hash_of("psx-launcher-popup");
         ctx.show_viewport_immediate(id,egui::ViewportBuilder::default().with_title("PSX Launcher").with_decorations(false).with_always_on_top().with_taskbar(false).with_resizable(false).with_inner_size(size).with_position(origin+Vec2::new(x,HEIGHT)),|popup,_|{
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG).inner_margin(egui::Margin::same(5))).show(popup,|ui|{match menu{
                 Menu::Item(index,_)=>{if menu_button(ui, "Quit apps").clicked(){action=Some((index,true));close=true;}},
-                Menu::Settings(_)=>{if menu_button(ui, "Edit INI").clicked(){let _=processes::spawn_reaped(Command::new("/usr/bin/open").arg(&self.config.path));close=true;}if menu_button(ui, &format!("About ({VERSION})")).clicked(){self.menu=Some(Menu::About(x));}if menu_button(ui, "Quit").clicked(){close = true;popup.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);}},
+                Menu::Settings(_)=>{if menu_button(ui, "Settings…").clicked(){open_settings=true;close=true;}if menu_button(ui, &format!("About ({VERSION})")).clicked(){self.menu=Some(Menu::About(x));}if menu_button(ui, "Quit").clicked(){close = true;popup.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);}},
                 Menu::About(_)=>{ui.vertical_centered(|ui|{ui.label(egui::RichText::new("PSX Launcher").color(TEXT).strong());ui.label(egui::RichText::new(format!("Version {VERSION}")).color(MUTED));if menu_button(ui, "Close").clicked(){close=true;}});}
             }
             });
@@ -140,7 +182,7 @@ impl LauncherApp{
                 ctx.request_repaint_after(Duration::from_millis(25));
             }
         }
-        if let Some((index,quit))=action{self.action(index,quit);}if close{ctx.send_viewport_cmd_to(id,ViewportCommand::Close);self.menu=None;}
+        if let Some((index,quit))=action{self.action(index,quit);}if close{ctx.send_viewport_cmd_to(id,ViewportCommand::Close);self.menu=None;}if open_settings { self.open_settings(); }
     }
 }
 
@@ -160,17 +202,21 @@ impl eframe::App for LauncherApp{
             self.icon_attempted = true;
             let ctx = ctx.clone();
             let tx = self.tx.clone();
-            match status_icon::StatusIcon::new(move || {
-                let _ = tx.send(Event::ShowLauncher);
-                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+            match status_icon::StatusIcon::new(move |action| {
+                use status_icon::TrayAction;
+                let event = match action { TrayAction::Show => Event::ShowLauncher, TrayAction::Settings => Event::OpenSettings, TrayAction::Quit => Event::Quit };
+                let _ = tx.send(event);
+                if !matches!(action, TrayAction::Quit) {
+                    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+                }
                 ctx.request_repaint();
             }) {
                 Ok(icon) => self.status_icon = Some(icon),
                 Err(error) => show_error(&format!("Cannot create menu bar icon:\n{error}")),
             }
         }
-        self.process_events();
+        self.process_events(ctx);
         let overall = status_icon::overall_status(self.confirmed_status.iter().map(|state| {
             match state {
                 State::Running => status_icon::OverallStatus::Running,
@@ -180,6 +226,7 @@ impl eframe::App for LauncherApp{
         }));
         if let Some(icon) = &mut self.status_icon { icon.update(overall); }
         if self.hidden {
+            self.show_settings(ctx);
             ctx.request_repaint_after(Duration::from_millis(100));
             return;
         }
@@ -194,7 +241,7 @@ impl eframe::App for LauncherApp{
                     ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(false));
                 }for index in 0..self.config.items.len(){self.draw_item(ui,index);}let(rect,response)=ui.allocate_exact_size(Vec2::new(SETTINGS-2.0,HEIGHT-2.0),Sense::click());for offset in [-4.0, 0.0, 4.0] { ui.painter().circle_filled(rect.center()+Vec2::new(offset,0.0),1.2,if response.hovered(){TEXT}else{MUTED}); }if response.clicked()||response.secondary_clicked(){self.menu=Some(Menu::Settings(rect.left()));}}
             });
-        });self.show_menu(ctx);ctx.request_repaint_after(Duration::from_millis(100));
+        });self.show_menu(ctx);self.show_settings(ctx);ctx.request_repaint_after(Duration::from_millis(100));
     }
     fn on_exit(&mut self,_gl:Option<&eframe::glow::Context>){let _ = self.stop_status.send(());let _=config::save_position(&self.config.path,self.last_pos.x.round() as i32,self.last_pos.y.round() as i32);}
 }

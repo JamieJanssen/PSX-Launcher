@@ -1,4 +1,6 @@
 use image::imageops::FilterType;
+use std::sync::Arc;
+use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +18,9 @@ pub fn overall_status(states: impl IntoIterator<Item = OverallStatus>) -> Overal
     overall
 }
 
+#[derive(Clone, Copy)]
+pub enum TrayAction { Show, Settings, Quit }
+
 pub struct StatusIcon {
     tray: TrayIcon,
     icons: [Icon; 3],
@@ -23,7 +28,7 @@ pub struct StatusIcon {
 }
 
 impl StatusIcon {
-    pub fn new(on_click: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
+    pub fn new(on_click: impl Fn(TrayAction) + Send + Sync + 'static) -> Result<Self, String> {
         // Rasterize the actual repository ICNS at build time, retaining its colors.
         let base = image::load_from_memory(include_bytes!(concat!(env!("OUT_DIR"), "/status-icon.png")))
             .map_err(|e| e.to_string())?
@@ -55,16 +60,30 @@ impl StatusIcon {
             make_icon([231,168,75])?,
             make_icon([84,200,120])?,
         ];
+        let menu = Menu::new();
+        let show = MenuItem::new("Show Launcher", true, None);
+        let settings = MenuItem::new("Settings…", true, None);
+        let quit = MenuItem::new("Quit", true, None);
+        menu.append_items(&[&show, &settings, &quit]).map_err(|e| e.to_string())?;
         let tray = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
             .with_tooltip("PSX Launcher — no configured apps running; click to show")
             .with_icon(icons[0].clone())
             .with_icon_as_template(false)
             .with_menu_on_left_click(false)
             .build().map_err(|e| e.to_string())?;
+        let on_click = Arc::new(on_click);
+        let on_menu = Arc::clone(&on_click);
+        let (show, settings, quit) = (show.id().clone(), settings.id().clone(), quit.id().clone());
+        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            if event.id == show { on_menu(TrayAction::Show); }
+            else if event.id == settings { on_menu(TrayAction::Settings); }
+            else if event.id == quit { on_menu(TrayAction::Quit); }
+        }));
         TrayIconEvent::set_event_handler(Some(move |event| {
             if matches!(event, TrayIconEvent::Click {
                 button: MouseButton::Left, button_state: MouseButtonState::Up, ..
-            }) { on_click(); }
+            }) { on_click(TrayAction::Show); }
         }));
         Ok(Self { tray, icons, status: OverallStatus::Off })
     }

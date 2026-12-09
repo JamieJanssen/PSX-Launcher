@@ -88,7 +88,7 @@ impl LauncherApp{
         let mut result = (false, None);
         ctx.show_viewport_immediate(ViewportId::from_hash_of("psx-settings-editor"),
             egui::ViewportBuilder::default().with_title("PSX Launcher Settings")
-                .with_inner_size([625.0, 360.0]).with_resizable(false),
+                .with_inner_size([625.0, 430.0]).with_min_inner_size([625.0, 315.0]),
             |popup, _| { result = editor.draw(popup, busy); });
         if result.0 { self.settings = None; }
         if let Some(config) = result.1 {

@@ -86,14 +86,27 @@ impl Settings {
         }
         let mut close = ctx.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape));
         let mut updated = None;
+        egui::TopBottomPanel::bottom("settings-footer").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!busy && self.dragging.is_none() && self.picker.is_none(), egui::Button::new("Save")).clicked() {
+                    match self.save() {
+                        Ok(config) => { updated = Some(config); close = true; }
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+                if ui.button("Cancel").clicked() { close = true; }
+                if self.picker.is_some() { ui.label("Finish choosing a file to save."); }
+                else if busy { ui.label("Wait for the current launch or quit action."); }
+            });
+            if let Some(error) = &self.error { ui.colored_label(Color32::LIGHT_RED, error.as_str()); }
+        });
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("PSX Launcher Settings");
-            ui.separator();
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(190.0);
                     ui.label("Apps — drag to reorder");
-                    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                    let list_height = ui.available_height().max(0.0);
+                    egui::ScrollArea::vertical().max_height(list_height).show(ui, |ui| {
                         let top = ui.next_widget_position();
                         let mut rows = Vec::new();
                         for (index, app) in self.apps.iter().enumerate() {
@@ -107,8 +120,13 @@ impl Settings {
                             } else if response.hovered() { ui.visuals().widgets.hovered.bg_fill }
                             else { ui.visuals().widgets.inactive.bg_fill };
                             ui.painter().rect_filled(rect, 4.0, fill);
-                            ui.painter().text(rect.left_center() + Vec2::new(8.0, 0.0),
-                                egui::Align2::LEFT_CENTER, format!("≡   {}", app.label),
+                            for dy in [-4.0, 0.0, 4.0] {
+                                let left = rect.left_center() + Vec2::new(8.0, dy);
+                                ui.painter().line_segment([left, left + Vec2::new(10.0, 0.0)],
+                                    Stroke::new(1.0_f32, ui.visuals().text_color()));
+                            }
+                            ui.painter().text(rect.left_center() + Vec2::new(27.0, 0.0),
+                                egui::Align2::LEFT_CENTER, app.label.as_str(),
                                 egui::FontId::proportional(13.0), ui.visuals().text_color());
                             rows.push(rect);
                         }
@@ -140,7 +158,7 @@ impl Settings {
                         ui.add_space(18.0);
                     });
                 });
-                ui.separator();
+                ui.add_space(12.0);
                 ui.vertical(|ui| {
                     if let Some(index) = self.selected {
                         let eol = self.eol();
@@ -175,18 +193,6 @@ impl Settings {
                     }
                 });
             });
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!busy && self.dragging.is_none() && self.picker.is_none(), egui::Button::new("Save")).clicked() {
-                    match self.save() {
-                        Ok(config) => { updated = Some(config); close = true; }
-                        Err(error) => self.error = Some(error),
-                    }
-                }
-                if ui.button("Cancel").clicked() { close = true; }
-                if busy { ui.label("Wait for the current launch or quit action."); }
-            });
-            if let Some(error) = &self.error { ui.colored_label(Color32::LIGHT_RED, error.as_str()); }
         });
         if close { ctx.send_viewport_cmd(ViewportCommand::Close); }
         (close, updated)

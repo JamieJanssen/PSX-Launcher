@@ -121,7 +121,14 @@ impl LauncherApp{
         let(rect,response)=ui.allocate_exact_size(Vec2::new(self.widths[index],HEIGHT-2.0),Sense::click());let fill=if response.hovered(){HOVER}else{PANEL};ui.painter().rect_filled(rect,0.0,fill);
         ui.painter().circle_filled(Pos2::new(rect.left()+13.0,rect.center().y),4.0,self.status[index].color());
         ui.painter().text(Pos2::new(rect.left()+25.0,rect.center().y-1.0),egui::Align2::LEFT_CENTER,&self.config.items[index].label,FontId::proportional(11.0),TEXT);
-        if response.clicked(){self.action(index,false);} if response.secondary_clicked(){self.menu=Some(Menu::Item(index,rect.left()));}
+        if response.clicked(){
+            if self.menu.take().is_some() {
+                ui.ctx().send_viewport_cmd_to(ViewportId::from_hash_of("psx-launcher-popup"), ViewportCommand::Close);
+            } else {
+                self.action(index,false);
+            }
+        }
+        if response.secondary_clicked(){self.menu=Some(Menu::Item(index,rect.left()));}
     }
     fn show_menu(&mut self,ctx:&egui::Context){
         let Some(menu)=self.menu else{return;};let origin=ctx.input(|i|i.viewport().outer_rect.map(|r|r.min).unwrap_or(self.last_pos));
@@ -144,7 +151,10 @@ impl LauncherApp{
         let app_active = mac_app_is_active();
         let lost_app_focus = self.menu_app_was_active && !app_active;
         self.menu_app_was_active |= app_active;
-        let mut close=lost_app_focus;let mut action=None;let mut open_settings=false;let id=ViewportId::from_hash_of("psx-launcher-popup");
+        let item_menu = matches!(menu, Menu::Item(..));
+        // A separate macOS window can briefly lose focus while being activated.
+        // Keep the item action available until the click has been delivered.
+        let mut close=lost_app_focus && !item_menu;let mut action=None;let mut open_settings=false;let id=ViewportId::from_hash_of("psx-launcher-popup");
         ctx.show_viewport_immediate(id,egui::ViewportBuilder::default().with_title("PSX Launcher").with_decorations(false).with_always_on_top().with_taskbar(false).with_resizable(false).with_inner_size(size).with_position(origin+Vec2::new(x,HEIGHT)),|popup,_|{
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG).inner_margin(egui::Margin::same(5))).show(popup,|ui|{match menu{
                 Menu::Item(index,_)=>{if menu_button(ui, "Quit apps").clicked(){action=Some((index,true));close=true;}},
@@ -165,13 +175,13 @@ impl LauncherApp{
             if focused == Some(true) {
                 self.menu_had_focus = true;
             }
-            if (self.menu_had_focus && focused == Some(false))
+            if (!item_menu && self.menu_had_focus && focused == Some(false))
                 || popup.input(|i| i.key_pressed(egui::Key::Escape))
                 || popup.input(|i| i.viewport().close_requested()) {
                 close = true;
             }
         });
-        if !matches!(menu, Menu::About(_)) {
+        if matches!(menu, Menu::Settings(_)) {
             if over_button || over_menu {
                 self.menu_left_at = None;
             } else {
@@ -188,7 +198,8 @@ impl LauncherApp{
 
 impl eframe::App for LauncherApp{
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
-        if self.menu.is_some() && ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape)) {
+        if self.menu.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape)
+            || (!matches!(self.menu, Some(Menu::Item(..))) && i.pointer.any_pressed())) {
             ctx.send_viewport_cmd_to(ViewportId::from_hash_of("psx-launcher-popup"), ViewportCommand::Close);
             self.menu = None;
         }

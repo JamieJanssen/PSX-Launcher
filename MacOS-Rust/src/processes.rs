@@ -133,58 +133,70 @@ pub fn quit_item(item:&LauncherItem)->Result<(),String> {
             pending.remove(&key);
         }
     }
-    let mut errors=Vec::new();
-    for target in &item.targets {
-        if !target.path.exists(){continue;}
-        if target.path.extension().and_then(|v|v.to_str()).map(|v|v.eq_ignore_ascii_case("app"))==Some(true) {
-            let(id,_,exe)=app_info(&target.path);
-            if !id.is_empty()&&!GENERIC_IDS.contains(&id.to_lowercase().as_str()) {
-                let escaped=id.replace('\\',"\\\\").replace('"',"\\\"");
-                // Address the application itself, not a System Events process object.
-                // The running guard prevents Quit from launching an app that is closed.
-                let script = format!(
-                    "if application id \"{escaped}\" is running then\n tell application id \"{escaped}\" to quit\nend if"
-                );
-                match Command::new("/usr/bin/osascript").args(["-e", &script]).output() {
-                    Ok(output) if output.status.success() => {
-                        // A background bundle may not receive Apple Events even
-                        // though its executable is still alive. Give normal Quit
-                        // time to finish before falling back to an exact path.
-                        if let Err(error) = terminate_exact(&exe, true) {
+    let errors = thread::scope(|scope| {
+        let workers: Vec<_> = item.targets.iter().map(|target| {
+            scope.spawn(move || quit_target(target))
+        }).collect();
+        workers.into_iter().filter_map(|worker| match worker.join() {
+            Ok(result) => result.err(),
+            Err(_) => Some("An app quit worker failed.".into()),
+        }).collect::<Vec<_>>()
+    });
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
+}
+
+fn quit_target(target: &LaunchTarget) -> Result<(), String> {
+    let mut errors = Vec::new();
+    if !target.path.exists(){return Ok(());}
+    if target.path.extension().and_then(|v|v.to_str()).map(|v|v.eq_ignore_ascii_case("app"))==Some(true) {
+        let(id,_,exe)=app_info(&target.path);
+        if !id.is_empty()&&!GENERIC_IDS.contains(&id.to_lowercase().as_str()) {
+            let escaped=id.replace('\\',"\\\\").replace('"',"\\\"");
+            // Address the application itself, not a System Events process object.
+            // The running guard prevents Quit from launching an app that is closed.
+            let script = format!(
+                "with timeout of 3 seconds\n if application id \"{escaped}\" is running then\n  tell application id \"{escaped}\" to quit\n end if\nend timeout"
+            );
+            match Command::new("/usr/bin/osascript").args(["-e", &script]).output() {
+                Ok(output) if output.status.success() => {
+                    // A background bundle may not receive Apple Events even
+                    // though its executable is still alive. Give normal Quit
+                    // time to finish before falling back to an exact path.
+                    if let Err(error) = terminate_exact(&exe, true) {
+                        errors.push(format!("Cannot quit {}: {error}", target.path.display()));
+                    }
+                }
+                Ok(output) => {
+                    // Some applications report cancellation while completing Quit.
+                    // Suppress the original error only after a positive exit check.
+                    let original_error = String::from_utf8_lossy(&output.stderr);
+                    let timed_out = original_error.contains("(-1712)");
+                    let stopped = !timed_out && confirm_app_stopped(&escaped);
+                    let exact = matching_pids(&exe);
+                    let background = stopped && exact.as_ref().is_ok_and(|pids| !pids.is_empty());
+                    if timed_out || (background && !original_error.contains("(-128)")) {
+                        if let Err(error) = terminate_exact(&exe, false) {
                             errors.push(format!("Cannot quit {}: {error}", target.path.display()));
                         }
+                    } else if !stopped || !exact.is_ok_and(|pids| pids.is_empty()) {
+                        errors.push(format!(
+                            "Cannot quit {}:\n{}",
+                            target.path.display(),
+                            String::from_utf8_lossy(&output.stderr).trim(),
+                        ));
                     }
-                    Ok(output) => {
-                        // Some applications report cancellation while completing Quit.
-                        // Suppress the original error only after a positive exit check.
-                        let stopped = confirm_app_stopped(&escaped);
-                        let exact = matching_pids(&exe);
-                        let background = stopped && exact.as_ref().is_ok_and(|pids| !pids.is_empty());
-                        let original_error = String::from_utf8_lossy(&output.stderr);
-                        if background && !original_error.contains("(-128)") {
-                            if let Err(error) = terminate_exact(&exe, false) {
-                                errors.push(format!("Cannot quit {}: {error}", target.path.display()));
-                            }
-                        } else if !stopped || !exact.is_ok_and(|pids| pids.is_empty()) {
-                            errors.push(format!(
-                                "Cannot quit {}:\n{}",
-                                target.path.display(),
-                                String::from_utf8_lossy(&output.stderr).trim(),
-                            ));
-                        }
-                    }
-                    Err(error) => errors.push(format!(
-                        "Cannot quit {}: {error}", target.path.display(),
-                    )),
                 }
-            } else if let Err(error) = terminate_exact(&exe, false) {
-                errors.push(format!("Cannot quit {}: {error}", target.path.display()));
+                Err(error) => errors.push(format!(
+                    "Cannot quit {}: {error}", target.path.display(),
+                )),
             }
-        } else if let Err(error) = terminate_exact(&target.path, false) {
+        } else if let Err(error) = terminate_exact(&exe, false) {
             errors.push(format!("Cannot quit {}: {error}", target.path.display()));
         }
+    } else if let Err(error) = terminate_exact(&target.path, false) {
+        errors.push(format!("Cannot quit {}: {error}", target.path.display()));
     }
-    if errors.is_empty(){Ok(())}else{Err(errors.join("\n"))}
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
 }
 
 /// Runs only after a failed Quit, on the existing action worker thread.
